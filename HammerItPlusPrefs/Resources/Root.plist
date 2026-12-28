@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>AI 中转站翻译服务 (OpenAI 兼容)</string>
+			<key>footerText</key>
+			<string>支持 OneAPI / NewAPI 等所有 OpenAI 兼容协议中转站。地址填域名或 /v1 即可，程序会自动拼接 /v1/chat/completions；提示词支持 {target_lang} 占位符。配置与 Hammer It 原版设置页实时同步。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>aiEnabled</string>
+			<key>label</key>
+			<string>启用 AI 中转站翻译</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>aiAsDefault</string>
+			<key>label</key>
+			<string>设为默认翻译服务</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>https://api.openai.com/v1</string>
+			<key>key</key>
+			<string>aiBaseURL</string>
+			<key>label</key>
+			<string>中转站地址</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>https://your-relay.com/v1</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSecureEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>key</key>
+			<string>aiApiKey</string>
+			<key>label</key>
+			<string>API Key</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>sk-...</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>gpt-4o-mini</string>
+			<key>key</key>
+			<string>aiModel</string>
+			<key>label</key>
+			<string>模型名称</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>gpt-4o-mini / deepseek-chat / gemini-2.5-flash</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>key</key>
+			<string>aiPrompt</string>
+			<key>label</key>
+			<string>翻译提示词</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>留空使用默认提示词（支持 {target_lang}）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>aiStream</string>
+			<key>label</key>
+			<string>流式逐字输出 (SSE)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>aiFilterThink</string>
+			<key>label</key>
+			<string>自动过滤思考过程 (&lt;think&gt;)</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>testConnection</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>测试中转站连接</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetPrompt</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>恢复默认提示词</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>iOS 16 悬浮球防卡死修复</string>
+			<key>footerText</key>
+			<string>主线程安全窗口调度 + 活跃 WindowScene 实时重绑定 + 点击防重入锁 + 剪贴板读取节流 + 防僵死保底自动隐藏。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>ballFixEnabled</string>
+			<key>label</key>
+			<string>启用 iOS 16 防卡死修复</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>ballPasteThrottle</string>
+			<key>label</key>
+			<string>剪贴板防重入节流</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>ballDisableInSpringBoard</string>
+			<key>label</key>
+			<string>在桌面 (SpringBoard) 禁用悬浮球</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>12</string>
+			<key>key</key>
+			<string>ballAutoHideSeconds</string>
+			<key>label</key>
+			<string>防僵死自动隐藏(秒)</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>默认 12（填 0 关闭）</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>HammerItPlus</string>
+</dict>
+</plist>

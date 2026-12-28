@@ -1,0 +1,58 @@
+name: Build HammerItPlus (roothide & rootless)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install roothide/theos & dependencies
+        run: |
+          brew install ldid dpkg || true
+          export THEOS="$HOME/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          curl -sSL -o /tmp/sdks.tar.gz https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
+          tar -xzf /tmp/sdks.tar.gz -C /tmp
+          cp -R /tmp/sdks-master/*.sdk "$THEOS/sdks/"
+          ls -la "$THEOS/sdks/"
+
+      - name: Build roothide deb (iphoneos-arm64e)
+        run: |
+          rm -rf .theos packages
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+          mkdir -p dist
+          for f in packages/*.deb; do
+            cp "$f" "dist/HammerItPlus_1.0.0_roothide.deb"
+          done
+
+      - name: Build rootless deb (iphoneos-arm64)
+        run: |
+          rm -rf .theos packages
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          mkdir -p dist
+          for f in packages/*.deb; do
+            cp "$f" "dist/HammerItPlus_1.0.0_rootless.deb"
+          done
+
+      - name: Verify built packages
+        run: |
+          ls -lh dist/
+          for f in dist/*.deb; do
+            echo "=== $f ==="
+            dpkg-deb -I "$f"
+            dpkg-deb -c "$f"
+          done
+
+      - name: Upload deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: HammerItPlus-debs
+          path: dist/*.deb

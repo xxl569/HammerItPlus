@@ -1,0 +1,851 @@
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import <NaturalLanguage/NaturalLanguage.h>
+#import <objc/runtime.h>
+#import <mach-o/dyld.h>
+#import <stdatomic.h>
+#import "HIPlusPrefs.h"
+#import "HIPlusOpenAIClient.h"
+
+#pragma mark - 私有/前向声明（避免不同 iOS SDK 私有头差异）
+
+@interface PSSpecifier : NSObject
+@property (nonatomic, strong) NSArray *values;
+@property (nonatomic, strong) NSDictionary *titleDictionary;
++ (instancetype)groupSpecifierWithName:(NSString *)name;
++ (instancetype)preferenceSpecifierNamed:(NSString *)title
+                                  target:(id)target
+                                     set:(SEL)setter
+                                     get:(SEL)getter
+                                  detail:(Class)detail
+                                    cell:(NSInteger)cellType
+                                    edit:(Class)edit;
+- (void)setProperty:(id)value forKey:(NSString *)key;
+- (id)propertyForKey:(NSString *)key;
+- (void)setValues:(NSArray *)values titles:(NSArray *)titles;
+@end
+
+@interface PSListController : UIViewController
+- (NSMutableArray *)specifiers;
+- (void)reloadSpecifiers;
+@end
+
+// 原版 HammerIt 悬浮球类（混淆类名在运行时动态发现）
+@interface HIPlusBallController : NSObject
+@property (nonatomic, strong) UIWindow *hammerItButtonWindow;
+@property (nonatomic, strong) UIView *buttonView;
+- (void)showHIButtonWindow;
+- (void)hideHIButtonWindow;
+- (void)showHIButtonWindowWhenSetting;
+- (void)hideHIButtonWindowWhenSetting;
+- (void)doHammerItOperation:(id)sender;
+- (void)doTranslateOperation:(id)sender;
+- (void)updateFrame;
+- (void)_updateFrame;
+- (void)updateOrientation;
+@end
+
+// 原版 HammerIt 翻译面板控制器（混淆类名在运行时动态发现）
+@interface HIPlusTranslateVC : UIViewController
+@property (nonatomic, copy) NSString *originString;
+@property (nonatomic, copy) NSString *resultString;
+@property (nonatomic, assign) NSInteger translateService;
+@property (nonatomic, copy) NSString *firstLanguage;
+@property (nonatomic, copy) NSString *secondLanguage;
+@property (nonatomic, copy) NSString *fromLanguage;
+@property (nonatomic, copy) NSString *toLanguage;
+@property (nonatomic, strong) UITextView *originView;
+@property (nonatomic, strong) UITextView *resultView;
+@property (nonatomic, strong) UIButton *btnTranslateServices;
+- (void)doTranslateServices:(id)sender;
+- (void)doSwitchServices:(id)sender;
+- (void)googleApiTranslate:(id)text from:(id)from to:(id)to;
+@end
+
+@interface HIPasteboardStorage : NSObject
+- (void)fetchPBChanges;
+@end
+
+@interface HITranslateSettingListController : PSListController
+@end
+
+@interface HIBallSettingListController : PSListController
+@end
+
+#pragma mark - iOS 16 悬浮球辅助：活跃 WindowScene 与透明防阻塞根控制器
+
+@interface HIPlusBallRootVC : UIViewController
+@end
+
+@implementation HIPlusBallRootVC
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    self.view.userInteractionEnabled = NO;
+}
+- (BOOL)shouldAutorotate { return NO; }
+@end
+
+static UIWindowScene *HIPlusFindActiveWindowScene(void) {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *fallback = nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                return ws;
+            }
+            if (!fallback && ws.activationState == UISceneActivationStateForegroundInactive) {
+                fallback = ws;
+            }
+        }
+        return fallback;
+    }
+    return nil;
+}
+
+static BOOL HIPlusIsSpringBoardProcess(void) {
+    static BOOL isSB = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier;
+        isSB = [bid isEqualToString:@"com.apple.springboard"];
+    });
+    return isSB;
+}
+
+/// 在展示悬浮球前修补 UIWindowScene、rootViewController 与安全 windowLevel
+static void HIPlusSanitizeBallWindow(HIPlusBallController *ctrl) {
+    if (!ctrl || ![ctrl respondsToSelector:@selector(hammerItButtonWindow)]) return;
+    UIWindow *win = ctrl.hammerItButtonWindow;
+    if (!win || ![win isKindOfClass:[UIWindow class]]) return;
+
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *activeScene = HIPlusFindActiveWindowScene();
+        if (activeScene && win.windowScene != activeScene) {
+            win.windowScene = activeScene;
+        }
+    }
+    if (!win.rootViewController) {
+        win.rootViewController = [[HIPlusBallRootVC alloc] init];
+    }
+    // 防止过高窗口层级在 iOS 16 截断系统手势或锁屏交互导致冻结
+    CGFloat maxSafeLevel = UIWindowLevelStatusBar + 50.0;
+    if (win.windowLevel > maxSafeLevel || win.windowLevel < UIWindowLevelNormal) {
+        win.windowLevel = maxSafeLevel;
+    }
+    win.userInteractionEnabled = YES;
+}
+
+#pragma mark - 翻译语言方向判断（复用原版第一/第二语言逻辑）
+
+static NSString *HIPlusNormalizeLangPrefix(NSString *code) {
+    if (!code.length) return @"";
+    NSString *c = [[code lowercaseString] stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    if ([c hasPrefix:@"zh-hant"] || [c isEqualToString:@"zh-tw"] || [c isEqualToString:@"zh-hk"]) return @"zh-hant";
+    if ([c hasPrefix:@"zh"]) return @"zh";
+    NSArray *parts = [c componentsSeparatedByString:@"-"];
+    return parts.firstObject ?: c;
+}
+
+static NSString *HIPlusResolveTargetLanguage(HIPlusTranslateVC *vc, NSString *text) {
+    NSString *first = ([vc respondsToSelector:@selector(firstLanguage)] && vc.firstLanguage.length > 0) ? vc.firstLanguage : @"zh-Hans";
+    NSString *second = ([vc respondsToSelector:@selector(secondLanguage)] && vc.secondLanguage.length > 0) ? vc.secondLanguage : @"en";
+
+    if (text.length == 0) return first;
+
+    NSString *detected = nil;
+    if (@available(iOS 12.0, *)) {
+        NLLanguageRecognizer *rec = [[NLLanguageRecognizer alloc] init];
+        [rec processString:text];
+        NLLanguage dominant = rec.dominantLanguage;
+        if (dominant) {
+            detected = (NSString *)dominant;
+        }
+    }
+
+    if (detected.length > 0) {
+        NSString *detNorm = HIPlusNormalizeLangPrefix(detected);
+        NSString *firstNorm = HIPlusNormalizeLangPrefix(first);
+        if ([detNorm isEqualToString:firstNorm]) {
+            return second;
+        }
+        return first;
+    }
+    return first;
+}
+
+#pragma mark - Associated Objects Key
+
+static const void *kHIPlusClientKey = &kHIPlusClientKey;
+static const void *kHIPlusBallTokenKey = &kHIPlusBallTokenKey;
+static const void *kHIPlusLastOpTimeKey = &kHIPlusLastOpTimeKey;
+static const void *kHIPlusTestClientKey = &kHIPlusTestClientKey;
+static const void *kHIPlusLastAITimeKey = &kHIPlusLastAITimeKey;
+
+static HIPlusOpenAIClient *HIPlusClientForVC(id vc) {
+    HIPlusOpenAIClient *client = objc_getAssociatedObject(vc, kHIPlusClientKey);
+    if (!client) {
+        client = [[HIPlusOpenAIClient alloc] init];
+        objc_setAssociatedObject(vc, kHIPlusClientKey, client, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return client;
+}
+
+static void HIPlusUpdateServiceButtonTitle(HIPlusTranslateVC *vc, NSString *title) {
+    if ([vc respondsToSelector:@selector(btnTranslateServices)] && vc.btnTranslateServices) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [vc.btnTranslateServices setTitle:title forState:UIControlStateNormal];
+        });
+    }
+}
+
+static void HIPlusRunAITranslate(HIPlusTranslateVC *vc) {
+    NSString *origin = ([vc respondsToSelector:@selector(originString)] ? vc.originString : nil);
+    if (origin.length == 0 && [vc respondsToSelector:@selector(originView)] && vc.originView) {
+        origin = vc.originView.text;
+    }
+    if (origin.length == 0) {
+        if ([vc respondsToSelector:@selector(resultView)] && vc.resultView) {
+            vc.resultView.text = @"无可翻译文本";
+        }
+        return;
+    }
+
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+
+    NSString *targetLang = HIPlusResolveTargetLanguage(vc, origin);
+    if ([vc respondsToSelector:@selector(setToLanguage:)]) {
+        vc.toLanguage = targetLang;
+    }
+
+    NSString *modelShort = prefs.aiModel.length > 0 ? prefs.aiModel : @"AI";
+    if (modelShort.length > 14) {
+        modelShort = [[modelShort substringToIndex:14] stringByAppendingString:@"..."];
+    }
+    HIPlusUpdateServiceButtonTitle(vc, [NSString stringWithFormat:@"AI · %@", modelShort]);
+
+    if ([vc respondsToSelector:@selector(resultView)] && vc.resultView) {
+        vc.resultView.text = @"AI 翻译中...";
+    }
+
+    __weak HIPlusTranslateVC *weakVC = vc;
+    HIPlusOpenAIClient *client = HIPlusClientForVC(vc);
+    [client translateText:origin
+           targetLanguage:targetLang
+                 onUpdate:^(NSString *visibleText, BOOL isThinking) {
+        HIPlusTranslateVC *strongVC = weakVC;
+        if (!strongVC) return;
+        if (visibleText.length > 0) {
+            if ([strongVC respondsToSelector:@selector(setResultString:)]) {
+                strongVC.resultString = visibleText;
+            }
+            if ([strongVC respondsToSelector:@selector(resultView)] && strongVC.resultView) {
+                strongVC.resultView.text = visibleText;
+            }
+        } else if (isThinking) {
+            if ([strongVC respondsToSelector:@selector(resultView)] && strongVC.resultView) {
+                strongVC.resultView.text = @"AI 思考中...";
+            }
+        }
+    } onCompletion:^(NSString * _Nullable finalText, NSError * _Nullable error) {
+        HIPlusTranslateVC *strongVC = weakVC;
+        if (!strongVC) return;
+        if (error) {
+            NSString *errMsg = [NSString stringWithFormat:@"[AI 中转站异常]\n%@", error.localizedDescription ?: @"未知网络错误"];
+            if ([strongVC respondsToSelector:@selector(resultView)] && strongVC.resultView) {
+                strongVC.resultView.text = errMsg;
+            }
+            return;
+        }
+        if ([strongVC respondsToSelector:@selector(setResultString:)]) {
+            strongVC.resultString = finalText ?: @"";
+        }
+        if ([strongVC respondsToSelector:@selector(resultView)] && strongVC.resultView) {
+            strongVC.resultView.text = finalText ?: @"";
+        }
+    }];
+}
+
+#pragma mark - 1. iOS 16 悬浮球防卡死补丁
+
+%group HIPlusBallGroup
+
+%hook HIPlusBallController
+
+- (void)showHIButtonWindow {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    if (!prefs.ballFixEnabled) {
+        %orig;
+        return;
+    }
+    if (prefs.ballDisableInSpringBoard && HIPlusIsSpringBoardProcess()) {
+        return;
+    }
+    void (^work)(void) = ^{
+        HIPlusSanitizeBallWindow(self);
+        %orig;
+
+        // 挂防僵死保底自动隐藏 Watchdog，避免原版定时器异常导致悬浮球永久卡在屏幕上
+        NSTimeInterval autoHide = [HIPlusPrefs shared].ballAutoHideSeconds;
+        if (autoHide >= 2.0) {
+            NSUInteger nextToken = [objc_getAssociatedObject(self, kHIPlusBallTokenKey) unsignedIntegerValue] + 1;
+            objc_setAssociatedObject(self, kHIPlusBallTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak HIPlusBallController *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(autoHide * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                HIPlusBallController *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                NSUInteger curToken = [objc_getAssociatedObject(strongSelf, kHIPlusBallTokenKey) unsignedIntegerValue];
+                if (curToken == nextToken && strongSelf.hammerItButtonWindow && !strongSelf.hammerItButtonWindow.hidden) {
+                    [strongSelf hideHIButtonWindow];
+                }
+            });
+        }
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+- (void)showHIButtonWindowWhenSetting {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    void (^work)(void) = ^{
+        HIPlusSanitizeBallWindow(self);
+        %orig;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+- (void)hideHIButtonWindow {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    void (^work)(void) = ^{
+        // 递增 token 取消旧 Watchdog
+        NSUInteger nextToken = [objc_getAssociatedObject(self, kHIPlusBallTokenKey) unsignedIntegerValue] + 1;
+        objc_setAssociatedObject(self, kHIPlusBallTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+- (void)hideHIButtonWindowWhenSetting {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    if ([NSThread isMainThread]) {
+        %orig;
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ %orig; });
+    }
+}
+
+- (void)updateFrame {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    if ([NSThread isMainThread]) {
+        %orig;
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ %orig; });
+    }
+}
+
+- (void)updateOrientation {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    if ([NSThread isMainThread]) {
+        HIPlusSanitizeBallWindow(self);
+        %orig;
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HIPlusSanitizeBallWindow(self);
+            %orig;
+        });
+    }
+}
+
+- (void)doHammerItOperation:(id)sender {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    // 350ms 防连点重入锁，避免手势并发弹出双层界面导致屏幕触摸锁死
+    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval last = [objc_getAssociatedObject(self, kHIPlusLastOpTimeKey) doubleValue];
+    if (now - last < 0.35) return;
+    objc_setAssociatedObject(self, kHIPlusLastOpTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    void (^work)(void) = ^{
+        if (self.hammerItButtonWindow) {
+            self.hammerItButtonWindow.hidden = YES;
+        }
+        %orig;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+- (void)doTranslateOperation:(id)sender {
+    if (![HIPlusPrefs shared].ballFixEnabled) {
+        %orig;
+        return;
+    }
+    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval last = [objc_getAssociatedObject(self, kHIPlusLastOpTimeKey) doubleValue];
+    if (now - last < 0.35) return;
+    objc_setAssociatedObject(self, kHIPlusLastOpTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    void (^work)(void) = ^{
+        if (self.hammerItButtonWindow) {
+            self.hammerItButtonWindow.hidden = YES;
+        }
+        %orig;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+%end
+
+%end
+
+#pragma mark - 2. iOS 16 剪贴板读取防重入死锁补丁
+
+static atomic_bool gHIPlusFetchingPB = ATOMIC_VAR_INIT(false);
+static NSTimeInterval gHIPlusLastPBTime = 0;
+
+%group HIPlusPasteGroup
+
+%hook HIPasteboardStorage
+
+- (void)fetchPBChanges {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    if (!prefs.ballFixEnabled || !prefs.ballPasteThrottle) {
+        %orig;
+        return;
+    }
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - gHIPlusLastPBTime < 0.15) {
+        return;
+    }
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&gHIPlusFetchingPB, &expected, true)) {
+        return;
+    }
+    gHIPlusLastPBTime = now;
+    @try {
+        %orig;
+    } @finally {
+        atomic_store(&gHIPlusFetchingPB, false);
+    }
+}
+
+%end
+
+%end
+
+#pragma mark - 3. OpenAI 兼容中转站流式翻译服务注入
+
+%group HIPlusTranslateGroup
+
+%hook HIPlusTranslateVC
+
+- (void)viewDidLoad {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+    %orig;
+    if (prefs.aiEnabled && (prefs.aiAsDefault || self.translateService == kHIPlusServiceAI)) {
+        self.translateService = kHIPlusServiceAI;
+        NSString *modelShort = prefs.aiModel.length > 0 ? prefs.aiModel : @"AI";
+        if (modelShort.length > 14) {
+            modelShort = [[modelShort substringToIndex:14] stringByAppendingString:@"..."];
+        }
+        HIPlusUpdateServiceButtonTitle(self, [NSString stringWithFormat:@"AI · %@", modelShort]);
+        __weak HIPlusTranslateVC *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HIPlusTranslateVC *s = weakSelf;
+            if (!s) return;
+            NSTimeInterval lastRun = [objc_getAssociatedObject(s, kHIPlusLastAITimeKey) doubleValue];
+            if (CACurrentMediaTime() - lastRun > 0.6 && s.translateService == kHIPlusServiceAI) {
+                objc_setAssociatedObject(s, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                HIPlusRunAITranslate(s);
+            }
+        });
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    HIPlusOpenAIClient *client = objc_getAssociatedObject(self, kHIPlusClientKey);
+    if (client) {
+        [client cancel];
+    }
+    %orig;
+}
+
+- (void)doTranslateServices:(id)sender {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+
+    // 当用户直接点击界面上的“切换/翻译服务按钮”时，弹出清晰的全引擎菜单（含 AI 中转站 + 原版 4 引擎）
+    if (prefs.aiEnabled && sender && [self respondsToSelector:@selector(btnTranslateServices)] && sender == self.btnTranslateServices) {
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"切换翻译服务"
+                                                                       message:[NSString stringWithFormat:@"当前 AI 模型：%@", prefs.aiModel]
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        __weak HIPlusTranslateVC *weakSelf = self;
+
+        [sheet addAction:[UIAlertAction actionWithTitle:@"AI 中转站 (OpenAI)"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            HIPlusTranslateVC *s = weakSelf;
+            if (!s) return;
+            s.translateService = kHIPlusServiceAI;
+            HIPlusRunAITranslate(s);
+        }]];
+
+        NSArray<NSArray *> *builtins = @[
+            @[@"内置 DeepL", @0],
+            @[@"百度 API", @1],
+            @[@"内置 Google", @2],
+            @[@"谷歌 API", @3],
+        ];
+        for (NSArray *item in builtins) {
+            NSString *label = item[0];
+            NSInteger svcId = [item[1] integerValue];
+            [sheet addAction:[UIAlertAction actionWithTitle:label
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction * _Nonnull action) {
+                HIPlusTranslateVC *s = weakSelf;
+                if (!s) return;
+                HIPlusOpenAIClient *c = objc_getAssociatedObject(s, kHIPlusClientKey);
+                if (c) [c cancel];
+                s.translateService = svcId;
+                HIPlusUpdateServiceButtonTitle(s, label);
+                // 传 nil 走原版翻译执行分支（不再重复弹窗）
+                [s doTranslateServices:nil];
+            }]];
+        }
+
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+
+        // iPad 兼容 popover 锚点
+        if (sheet.popoverPresentationController && [sender isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)sender;
+            sheet.popoverPresentationController.sourceView = v;
+            sheet.popoverPresentationController.sourceRect = v.bounds;
+        }
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+
+    // 自动触发翻译或切换为 AI 中转站时，直接拦截走流式 OpenAI 客户端
+    if (prefs.aiEnabled && self.translateService == kHIPlusServiceAI) {
+        objc_setAssociatedObject(self, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        HIPlusRunAITranslate(self);
+        return;
+    }
+
+    // 走原版引擎前先取消可能尚未结束的 AI 流式任务
+    HIPlusOpenAIClient *c = objc_getAssociatedObject(self, kHIPlusClientKey);
+    if (c) [c cancel];
+    %orig;
+}
+
+%end
+
+%end
+
+#pragma mark - 4. 原版 HammerIt 设置页无缝增强（懒加载捕获 HammerItPrefs.bundle）
+
+static PSSpecifier *HIPlusMakeGroup(NSString *title, NSString *footer) {
+    PSSpecifier *spec = [objc_getClass("PSSpecifier") groupSpecifierWithName:title];
+    if (footer.length > 0) {
+        [spec setProperty:footer forKey:@"footerText"];
+    }
+    return spec;
+}
+
+static PSSpecifier *HIPlusMakeSwitch(id target, NSString *title, NSString *key, BOOL defaultVal) {
+    PSSpecifier *spec = [objc_getClass("PSSpecifier") preferenceSpecifierNamed:title
+                                                                         target:target
+                                                                            set:@selector(hiPlus_setPrefValue:specifier:)
+                                                                            get:@selector(hiPlus_getPrefValue:)
+                                                                         detail:Nil
+                                                                           cell:6 // PSSwitchCell
+                                                                           edit:Nil];
+    [spec setProperty:key forKey:@"key"];
+    [spec setProperty:@(defaultVal) forKey:@"default"];
+    return spec;
+}
+
+static PSSpecifier *HIPlusMakeTextField(id target, NSString *title, NSString *key, NSString *placeholder, BOOL secure) {
+    PSSpecifier *spec = [objc_getClass("PSSpecifier") preferenceSpecifierNamed:title
+                                                                         target:target
+                                                                            set:@selector(hiPlus_setPrefValue:specifier:)
+                                                                            get:@selector(hiPlus_getPrefValue:)
+                                                                         detail:Nil
+                                                                           cell:(secure ? 12 : 8) // PSSecureEditTextCell / PSEditTextCell
+                                                                           edit:Nil];
+    [spec setProperty:key forKey:@"key"];
+    if (placeholder.length > 0) {
+        [spec setProperty:placeholder forKey:@"placeholder"];
+    }
+    [spec setProperty:@YES forKey:@"noAutoCorrect"];
+    return spec;
+}
+
+static PSSpecifier *HIPlusMakeButton(id target, NSString *title, SEL action) {
+    PSSpecifier *spec = [objc_getClass("PSSpecifier") preferenceSpecifierNamed:title
+                                                                         target:target
+                                                                            set:NULL
+                                                                            get:NULL
+                                                                         detail:Nil
+                                                                           cell:13 // PSButtonCell
+                                                                           edit:Nil];
+    [spec setProperty:NSStringFromSelector(action) forKey:@"action"];
+    return spec;
+}
+
+static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [vc presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+%group HIPlusPrefsGroup
+
+%hook HITranslateSettingListController
+
+- (id)specifiers {
+    NSMutableArray *specs = [%orig mutableCopy];
+    if (!specs) return specs;
+
+    // 1. 往原版“默认翻译服务”列表中注入 AI 中转站（值 99）
+    for (PSSpecifier *sp in specs) {
+        if ([sp respondsToSelector:@selector(values)] && sp.values.count == 4 && [sp.values containsObject:@0] && [sp.values containsObject:@3]) {
+            if (![sp.values containsObject:@(kHIPlusServiceAI)]) {
+                NSMutableArray *newVals = [sp.values mutableCopy];
+                [newVals addObject:@(kHIPlusServiceAI)];
+                NSMutableArray *newTitles = [NSMutableArray array];
+                NSDictionary *td = sp.titleDictionary;
+                for (id v in sp.values) {
+                    [newTitles addObject:(td[v] ?: [v description])];
+                }
+                [newTitles addObject:@"AI 中转站 (OpenAI)"];
+                [sp setValues:newVals titles:newTitles];
+            }
+            break;
+        }
+    }
+
+    // 2. 防止重复追加
+    for (PSSpecifier *sp in specs) {
+        if ([[sp propertyForKey:@"hiPlusInjected"] boolValue]) {
+            return specs;
+        }
+    }
+
+    PSSpecifier *grp = HIPlusMakeGroup(@"AI 中转站设置（HammerItPlus）",
+        @"支持所有 OpenAI 兼容协议中转站（OneAPI / NewAPI 等）。Base URL 可填域名或带 /v1，自动拼接 /v1/chat/completions；提示词支持 {target_lang} 自动替换为目标语言。");
+    [grp setProperty:@YES forKey:@"hiPlusInjected"];
+
+    [specs addObject:grp];
+    [specs addObject:HIPlusMakeSwitch(self, @"启用 AI 中转站服务", @"aiEnabled", YES)];
+    [specs addObject:HIPlusMakeSwitch(self, @"默认使用 AI 中转站翻译", @"aiAsDefault", YES)];
+    [specs addObject:HIPlusMakeTextField(self, @"中转站地址", @"aiBaseURL", @"https://api.openai.com/v1", NO)];
+    [specs addObject:HIPlusMakeTextField(self, @"API Key", @"aiApiKey", @"sk-...", YES)];
+    [specs addObject:HIPlusMakeTextField(self, @"模型名称", @"aiModel", @"gpt-4o-mini", NO)];
+    [specs addObject:HIPlusMakeTextField(self, @"翻译提示词", @"aiPrompt", @"留空使用内置专业提示词（支持 {target_lang}）", NO)];
+    [specs addObject:HIPlusMakeSwitch(self, @"流式逐字输出 (SSE)", @"aiStream", YES)];
+    [specs addObject:HIPlusMakeSwitch(self, @"自动过滤思考过程 (<think>)", @"aiFilterThink", YES)];
+    [specs addObject:HIPlusMakeButton(self, @"测试中转站连接", @selector(hiPlus_testConnection))];
+    [specs addObject:HIPlusMakeButton(self, @"恢复默认提示词", @selector(hiPlus_resetPrompt))];
+
+    return specs;
+}
+
+%new
+- (id)hiPlus_getPrefValue:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    id val = [HIPlusPrefs rawValueForKey:key];
+    return val ?: [spec propertyForKey:@"default"];
+}
+
+%new
+- (void)hiPlus_setPrefValue:(id)value specifier:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    [HIPlusPrefs setValue:value forKey:key];
+}
+
+%new
+- (void)hiPlus_testConnection {
+    [self.view endEditing:YES];
+    HIPlusOpenAIClient *client = [[HIPlusOpenAIClient alloc] init];
+    objc_setAssociatedObject(self, kHIPlusTestClientKey, client, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIViewController *weakSelf = self;
+    [client testConnectionWithCompletion:^(BOOL ok, NSString *message) {
+        UIViewController *s = weakSelf;
+        if (!s) return;
+        HIPlusShowAlert(s, ok ? @"中转站测试通过" : @"中转站测试失败", message);
+    }];
+}
+
+%new
+- (void)hiPlus_resetPrompt {
+    [HIPlusPrefs setValue:[HIPlusPrefs defaultSystemPrompt] forKey:@"aiPrompt"];
+    [self reloadSpecifiers];
+    HIPlusShowAlert(self, @"已重置", @"已恢复默认翻译提示词。");
+}
+
+%end
+
+%hook HIBallSettingListController
+
+- (id)specifiers {
+    NSMutableArray *specs = [%orig mutableCopy];
+    if (!specs) return specs;
+
+    for (PSSpecifier *sp in specs) {
+        if ([[sp propertyForKey:@"hiPlusInjected"] boolValue]) {
+            return specs;
+        }
+    }
+
+    PSSpecifier *grp = HIPlusMakeGroup(@"iOS 16 悬浮球防卡死补丁（HammerItPlus）",
+        @"强制主线程窗口调度、实时重绑定活跃 WindowScene、防连点重入死锁、剪贴板读取节流，以及超期自动隐藏保底。");
+    [grp setProperty:@YES forKey:@"hiPlusInjected"];
+
+    [specs addObject:grp];
+    [specs addObject:HIPlusMakeSwitch(self, @"启用 iOS 16 防卡死修复", @"ballFixEnabled", YES)];
+    [specs addObject:HIPlusMakeSwitch(self, @"剪贴板读取防重入节流", @"ballPasteThrottle", YES)];
+    [specs addObject:HIPlusMakeSwitch(self, @"在桌面 (SpringBoard) 禁用悬浮球", @"ballDisableInSpringBoard", NO)];
+    [specs addObject:HIPlusMakeTextField(self, @"防僵死自动隐藏(秒)", @"ballAutoHideSeconds", @"默认 12（填 0 关闭）", NO)];
+
+    return specs;
+}
+
+%new
+- (id)hiPlus_getPrefValue:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    id val = [HIPlusPrefs rawValueForKey:key];
+    return val ?: [spec propertyForKey:@"default"];
+}
+
+%new
+- (void)hiPlus_setPrefValue:(id)value specifier:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    [HIPlusPrefs setValue:value forKey:key];
+}
+
+%end
+
+%end
+
+#pragma mark - 动态类发现与幂等初始化（兼容 1.5.0 / 1.7.0 及懒加载设置包）
+
+static BOOL gBallHooked = NO;
+static BOOL gPasteHooked = NO;
+static BOOL gTranslateHooked = NO;
+static BOOL gPrefsHooked = NO;
+
+static void HIPlusTryInstallHooks(void) {
+    if (!gBallHooked || !gTranslateHooked) {
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        if (classes) {
+            SEL ballSel1 = @selector(showHIButtonWindow);
+            SEL ballSel2 = @selector(doHammerItOperation:);
+            SEL transSel1 = @selector(doTranslateServices:);
+            SEL transSel2 = @selector(googleApiTranslate:from:to:);
+
+            for (unsigned int i = 0; i < count; i++) {
+                Class cls = classes[i];
+                if (!gBallHooked && class_respondsToSelector(cls, ballSel1) && class_respondsToSelector(cls, ballSel2)) {
+                    gBallHooked = YES;
+                    %init(HIPlusBallGroup, HIPlusBallController = cls);
+                }
+                if (!gTranslateHooked && class_respondsToSelector(cls, transSel1) && class_respondsToSelector(cls, transSel2)) {
+                    gTranslateHooked = YES;
+                    %init(HIPlusTranslateGroup, HIPlusTranslateVC = cls);
+                }
+                if (gBallHooked && gTranslateHooked) break;
+            }
+            free(classes);
+        }
+    }
+
+    if (!gPasteHooked) {
+        Class pbCls = objc_getClass("HIPasteboardStorage");
+        if (pbCls) {
+            gPasteHooked = YES;
+            %init(HIPlusPasteGroup);
+        }
+    }
+
+    if (!gPrefsHooked) {
+        Class transPrefsCls = objc_getClass("HITranslateSettingListController");
+        Class ballPrefsCls = objc_getClass("HIBallSettingListController");
+        if (transPrefsCls && ballPrefsCls) {
+            gPrefsHooked = YES;
+            %init(HIPlusPrefsGroup);
+        }
+    }
+}
+
+static void HIPlusImageAddedCallback(const struct mach_header *mh, intptr_t vmaddr_slide) {
+    if (gBallHooked && gTranslateHooked && gPasteHooked && gPrefsHooked) return;
+    Dl_info info;
+    if (dladdr(mh, &info) && info.dli_fname) {
+        if (strstr(info.dli_fname, "HammerIt") != NULL) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                HIPlusTryInstallHooks();
+            });
+        }
+    }
+}
+
+%ctor {
+    @autoreleasepool {
+        // 提前触发 libSandy 放行与偏好读取
+        [HIPlusPrefs shared];
+
+        // 立即尝试挂钩（若 HammerIt.dylib 已先于本插件加载）
+        HIPlusTryInstallHooks();
+
+        // 监听动态库与 Bundle 懒加载（兼容加载先后顺序以及系统“设置”懒加载 HammerItPrefs.bundle）
+        _dyld_register_func_for_add_image(HIPlusImageAddedCallback);
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSBundleDidLoadNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification * _Nonnull note) {
+            HIPlusTryInstallHooks();
+        }];
+    }
+}

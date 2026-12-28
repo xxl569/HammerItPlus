@@ -1,0 +1,9 @@
+Package: com.xxl569.hammeritplus
+Name: HammerItPlus
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Hammer It 增强伴生插件：修复 iOS 16 悬浮球卡死问题，并新增 OpenAI 兼容第三方中转站流式翻译引擎（支持过滤思考标签）。
+Maintainer: xxl569
+Author: xxl569
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, com.opa334.libsandy
