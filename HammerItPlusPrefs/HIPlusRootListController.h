@@ -5,9 +5,7 @@
 - (void)setProperty:(id)value forKey:(NSString *)key;
 @end
 
-@interface PSListController : UIViewController {
-    NSArray *_specifiers;
-}
+@interface PSListController : UIViewController
 - (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
 - (void)reloadSpecifiers;
 @end

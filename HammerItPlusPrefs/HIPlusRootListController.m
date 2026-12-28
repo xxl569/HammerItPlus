@@ -3,16 +3,22 @@
 #import "HIPlusOpenAIClient.h"
 
 @interface HIPlusRootListController ()
+@property (nonatomic, strong, nullable) NSMutableArray *hiPlusSpecs;
 @property (nonatomic, strong, nullable) HIPlusOpenAIClient *testClient;
 @end
 
 @implementation HIPlusRootListController
 
 - (NSArray *)specifiers {
-    if (!_specifiers) {
-        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!self.hiPlusSpecs) {
+        self.hiPlusSpecs = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
-    return _specifiers;
+    return self.hiPlusSpecs;
+}
+
+- (void)reloadSpecifiers {
+    self.hiPlusSpecs = nil;
+    [super reloadSpecifiers];
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {

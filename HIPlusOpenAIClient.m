@@ -11,7 +11,7 @@
 @property (nonatomic, assign) BOOL filterThink;
 @property (nonatomic, assign) BOOL sawReasoningField;
 @property (nonatomic, assign) NSInteger httpStatusCode;
-@property (nonatomic, assign) BOOL finished;
+@property (atomic, assign) BOOL finished;
 @property (nonatomic, copy, nullable) HIPlusStreamUpdateBlock updateBlock;
 @property (nonatomic, copy, nullable) HIPlusCompletionBlock completionBlock;
 @end

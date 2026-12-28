@@ -8,7 +8,6 @@ TWEAK_NAME = HammerItPlus
 HammerItPlus_FILES = Tweak.x HIPlusPrefs.m HIPlusOpenAIClient.m
 HammerItPlus_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 HammerItPlus_FRAMEWORKS = UIKit Foundation NaturalLanguage QuartzCore
-HammerItPlus_PRIVATE_FRAMEWORKS = Preferences
 
 SUBPROJECTS += HammerItPlusPrefs
 

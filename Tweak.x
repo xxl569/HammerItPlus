@@ -24,6 +24,7 @@
 - (void)setProperty:(id)value forKey:(NSString *)key;
 - (id)propertyForKey:(NSString *)key;
 - (void)setValues:(NSArray *)values titles:(NSArray *)titles;
+- (void)setButtonAction:(SEL)action;
 @end
 
 @interface PSListController : UIViewController
@@ -75,18 +76,6 @@
 
 #pragma mark - iOS 16 悬浮球辅助：活跃 WindowScene 与透明防阻塞根控制器
 
-@interface HIPlusBallRootVC : UIViewController
-@end
-
-@implementation HIPlusBallRootVC
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor clearColor];
-    self.view.userInteractionEnabled = NO;
-}
-- (BOOL)shouldAutorotate { return NO; }
-@end
-
 static UIWindowScene *HIPlusFindActiveWindowScene(void) {
     if (@available(iOS 13.0, *)) {
         UIWindowScene *fallback = nil;
@@ -115,7 +104,7 @@ static BOOL HIPlusIsSpringBoardProcess(void) {
     return isSB;
 }
 
-/// 在展示悬浮球前修补 UIWindowScene、rootViewController 与安全 windowLevel
+/// 在展示悬浮球前修补活跃 UIWindowScene 与安全 windowLevel（不覆写原版 rootViewController 避免遮挡手势）
 static void HIPlusSanitizeBallWindow(HIPlusBallController *ctrl) {
     if (!ctrl || ![ctrl respondsToSelector:@selector(hammerItButtonWindow)]) return;
     UIWindow *win = ctrl.hammerItButtonWindow;
@@ -126,9 +115,6 @@ static void HIPlusSanitizeBallWindow(HIPlusBallController *ctrl) {
         if (activeScene && win.windowScene != activeScene) {
             win.windowScene = activeScene;
         }
-    }
-    if (!win.rootViewController) {
-        win.rootViewController = [[HIPlusBallRootVC alloc] init];
     }
     // 防止过高窗口层级在 iOS 16 截断系统手势或锁屏交互导致冻结
     CGFloat maxSafeLevel = UIWindowLevelStatusBar + 50.0;
@@ -183,6 +169,7 @@ static const void *kHIPlusBallTokenKey = &kHIPlusBallTokenKey;
 static const void *kHIPlusLastOpTimeKey = &kHIPlusLastOpTimeKey;
 static const void *kHIPlusTestClientKey = &kHIPlusTestClientKey;
 static const void *kHIPlusLastAITimeKey = &kHIPlusLastAITimeKey;
+static const void *kHIPlusDidInitAIKey = &kHIPlusDidInitAIKey;
 
 static HIPlusOpenAIClient *HIPlusClientForVC(id vc) {
     HIPlusOpenAIClient *client = objc_getAssociatedObject(vc, kHIPlusClientKey);
@@ -569,11 +556,26 @@ static NSTimeInterval gHIPlusLastPBTime = 0;
         return;
     }
 
-    // 自动触发翻译或切换为 AI 中转站时，直接拦截走流式 OpenAI 客户端
-    if (prefs.aiEnabled && [me translateService] == kHIPlusServiceAI) {
+    // 首次进入翻译面板且开启“默认使用 AI 中转站”时，直接在前置拦截，杜绝原版引擎并发覆盖译文
+    if (prefs.aiEnabled && prefs.aiAsDefault && !sender && !objc_getAssociatedObject(me, kHIPlusDidInitAIKey)) {
+        objc_setAssociatedObject(me, kHIPlusDidInitAIKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [me setTranslateService:kHIPlusServiceAI];
         objc_setAssociatedObject(me, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         HIPlusRunAITranslate(me);
         return;
+    }
+
+    // 自动触发翻译或切换为 AI 中转站时，直接拦截走流式 OpenAI 客户端
+    if (prefs.aiEnabled && [me translateService] == kHIPlusServiceAI) {
+        objc_setAssociatedObject(me, kHIPlusDidInitAIKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(me, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        HIPlusRunAITranslate(me);
+        return;
+    }
+
+    // 若用户关闭了 AI 开关但历史选中值仍为 99，自动安全回退到内置 Google (2)
+    if (!prefs.aiEnabled && [me translateService] == kHIPlusServiceAI) {
+        [me setTranslateService:2];
     }
 
     // 走原版引擎前先取消可能尚未结束的 AI 流式任务
@@ -633,6 +635,9 @@ static PSSpecifier *HIPlusMakeButton(id target, NSString *title, SEL action) {
                                                                          detail:Nil
                                                                            cell:13 // PSButtonCell
                                                                            edit:Nil];
+    if ([spec respondsToSelector:@selector(setButtonAction:)]) {
+        [spec setButtonAction:action];
+    }
     [spec setProperty:NSStringFromSelector(action) forKey:@"action"];
     return spec;
 }
@@ -774,53 +779,83 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 
 %end
 
-#pragma mark - 动态类发现与幂等初始化（兼容 1.5.0 / 1.7.0 及懒加载设置包）
+#pragma mark - 零副作用安全类发现（仅扫描 HammerIt.dylib 内 34 个类，绝不触发系统类 +initialize）
 
 static BOOL gBallHooked = NO;
 static BOOL gPasteHooked = NO;
 static BOOL gTranslateHooked = NO;
 static BOOL gPrefsHooked = NO;
 
-static void HIPlusTryInstallHooks(void) {
-    if (!gBallHooked || !gTranslateHooked) {
-        unsigned int count = 0;
-        Class *classes = objc_copyClassList(&count);
-        if (classes) {
-            SEL ballSel1 = @selector(showHIButtonWindow);
-            SEL ballSel2 = @selector(doHammerItOperation:);
-            SEL transSel1 = @selector(doTranslateServices:);
-            SEL transSel2 = @selector(googleApiTranslate:from:to:);
-
-            for (unsigned int i = 0; i < count; i++) {
-                Class cls = classes[i];
-                if (!gBallHooked && class_respondsToSelector(cls, ballSel1) && class_respondsToSelector(cls, ballSel2)) {
-                    gBallHooked = YES;
-                    %init(HIPlusBallGroup, HIPlusBallController = cls);
-                }
-                if (!gTranslateHooked && class_respondsToSelector(cls, transSel1) && class_respondsToSelector(cls, transSel2)) {
-                    gTranslateHooked = YES;
-                    %init(HIPlusTranslateGroup, HIPlusTranslateVC = cls);
-                }
-                if (gBallHooked && gTranslateHooked) break;
-            }
-            free(classes);
+/// 使用 class_copyMethodList 纯元检查方法名，绝对不触发目标类的 +initialize
+static BOOL HIPlusClassDefinesMethod(Class cls, SEL targetSel) {
+    if (!cls || !targetSel) return NO;
+    unsigned int mCount = 0;
+    Method *methods = class_copyMethodList(cls, &mCount);
+    if (!methods) return NO;
+    BOOL found = NO;
+    for (unsigned int i = 0; i < mCount; i++) {
+        if (method_getName(methods[i]) == targetSel) {
+            found = YES;
+            break;
         }
     }
+    free(methods);
+    return found;
+}
 
-    if (!gPasteHooked) {
-        Class pbCls = objc_getClass("HIPasteboardStorage");
-        if (pbCls) {
+static void HIPlusScanHammerItImage(const char *imagePath) {
+    if (!imagePath || (gBallHooked && gTranslateHooked && gPasteHooked)) return;
+    unsigned int count = 0;
+    const char **classNames = objc_copyClassNamesForImage(imagePath, &count);
+    if (!classNames) return;
+
+    SEL ballSel1 = @selector(showHIButtonWindow);
+    SEL ballSel2 = @selector(doHammerItOperation:);
+    SEL transSel1 = @selector(doTranslateServices:);
+    SEL transSel2 = @selector(googleApiTranslate:from:to:);
+
+    for (unsigned int i = 0; i < count; i++) {
+        const char *cname = classNames[i];
+        if (!cname) continue;
+        // 仅用 objc_lookUpClass 避免未注册类开销
+        Class cls = objc_lookUpClass(cname);
+        if (!cls) continue;
+
+        if (!gBallHooked && HIPlusClassDefinesMethod(cls, ballSel1) && HIPlusClassDefinesMethod(cls, ballSel2)) {
+            gBallHooked = YES;
+            %init(HIPlusBallGroup, HIPlusBallController = cls);
+        }
+        if (!gTranslateHooked && HIPlusClassDefinesMethod(cls, transSel1) && HIPlusClassDefinesMethod(cls, transSel2)) {
+            gTranslateHooked = YES;
+            %init(HIPlusTranslateGroup, HIPlusTranslateVC = cls);
+        }
+        if (!gPasteHooked && strcmp(cname, "HIPasteboardStorage") == 0) {
             gPasteHooked = YES;
             %init(HIPlusPasteGroup);
         }
     }
+    free(classNames);
+}
 
-    if (!gPrefsHooked) {
-        Class transPrefsCls = objc_getClass("HITranslateSettingListController");
-        Class ballPrefsCls = objc_getClass("HIBallSettingListController");
-        if (transPrefsCls && ballPrefsCls) {
-            gPrefsHooked = YES;
-            %init(HIPlusPrefsGroup);
+static void HIPlusTryHookPrefsBundle(void) {
+    if (gPrefsHooked) return;
+    Class transPrefsCls = objc_lookUpClass("HITranslateSettingListController");
+    Class ballPrefsCls = objc_lookUpClass("HIBallSettingListController");
+    if (transPrefsCls && ballPrefsCls) {
+        gPrefsHooked = YES;
+        %init(HIPlusPrefsGroup);
+    }
+}
+
+static void HIPlusTryScanLoadedHammerItImages(void) {
+    uint32_t imgCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imgCount; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        if (strstr(name, "HammerIt.dylib") != NULL) {
+            HIPlusScanHammerItImage(name);
+        } else if (strstr(name, "HammerItPrefs") != NULL) {
+            HIPlusTryHookPrefsBundle();
         }
     }
 }
@@ -829,9 +864,18 @@ static void HIPlusImageAddedCallback(const struct mach_header *mh, intptr_t vmad
     if (gBallHooked && gTranslateHooked && gPasteHooked && gPrefsHooked) return;
     Dl_info info;
     if (dladdr(mh, &info) && info.dli_fname) {
-        if (strstr(info.dli_fname, "HammerIt") != NULL) {
+        BOOL isTweak = (strstr(info.dli_fname, "HammerIt.dylib") != NULL);
+        BOOL isPrefs = (!isTweak && strstr(info.dli_fname, "HammerItPrefs") != NULL);
+        if (isTweak || isPrefs) {
+            char *dupPath = strdup(info.dli_fname);
+            if (!dupPath) return;
             dispatch_async(dispatch_get_main_queue(), ^{
-                HIPlusTryInstallHooks();
+                if (isTweak) {
+                    HIPlusScanHammerItImage(dupPath);
+                } else {
+                    HIPlusTryHookPrefsBundle();
+                }
+                free(dupPath);
             });
         }
     }
@@ -839,19 +883,20 @@ static void HIPlusImageAddedCallback(const struct mach_header *mh, intptr_t vmad
 
 %ctor {
     @autoreleasepool {
-        // 提前触发 libSandy 放行与偏好读取
-        [HIPlusPrefs shared];
+        // 1. 仅扫描当前已加载的 HammerIt.dylib / HammerItPrefs（不碰任何系统类，耗时 <0.1ms）
+        HIPlusTryScanLoadedHammerItImages();
 
-        // 立即尝试挂钩（若 HammerIt.dylib 已先于本插件加载）
-        HIPlusTryInstallHooks();
-
-        // 监听动态库与 Bundle 懒加载（兼容加载先后顺序以及系统“设置”懒加载 HammerItPrefs.bundle）
+        // 2. 若当前进程后续懒加载 HammerIt.dylib 或在“设置”中点进 HammerItPrefs，异步精准接管
         _dyld_register_func_for_add_image(HIPlusImageAddedCallback);
-        [[NSNotificationCenter defaultCenter] addObserverForName:NSBundleDidLoadNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(NSNotification * _Nonnull note) {
-            HIPlusTryInstallHooks();
-        }];
+
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier;
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            [[NSNotificationCenter defaultCenter] addObserverForName:NSBundleDidLoadNotification
+                                                              object:nil
+                                                               queue:[NSOperationQueue mainQueue]
+                                                          usingBlock:^(NSNotification * _Nonnull note) {
+                HIPlusTryHookPrefsBundle();
+            }];
+        }
     }
 }
