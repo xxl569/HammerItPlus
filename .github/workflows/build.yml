@@ -7,21 +7,18 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install roothide/theos & dependencies
+      - name: Install roothide/theos on Linux
+        env:
+          THEOS: /home/runner/theos
+          CI: "true"
         run: |
-          brew install ldid dpkg || true
-          export THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
-          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
-          mkdir -p "$THEOS/sdks"
-          curl -sSL -o /tmp/sdks.tar.gz https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
-          tar -xzf /tmp/sdks.tar.gz -C /tmp
-          cp -R /tmp/sdks-master/*.sdk "$THEOS/sdks/"
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
           ls -la "$THEOS/sdks/"
 
       - name: Build roothide deb (iphoneos-arm64e)
@@ -37,10 +34,7 @@ jobs:
         run: |
           rm -rf .theos packages
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-          mkdir -p dist
-          for f in packages/*.deb; do
-            cp "$f" "dist/HammerItPlus_1.0.0_rootless.deb"
-          done
+          cp packages/*.deb dist/HammerItPlus_1.0.0_rootless.deb
 
       - name: Verify built packages
         run: |
