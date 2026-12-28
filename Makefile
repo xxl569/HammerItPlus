@@ -16,5 +16,5 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk
 
 internal-stage::
-	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/libSandy$(ECHO_END)
-	$(ECHO_NOTHING)cp resources/HammerItPlus.libSandy.plist $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/libSandy/HammerItPlus.plist$(ECHO_END)
+	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/libSandy$(ECHO_END)
+	$(ECHO_NOTHING)cp resources/HammerItPlus.libSandy.plist $(THEOS_STAGING_DIR)/Library/libSandy/HammerItPlus.plist$(ECHO_END)

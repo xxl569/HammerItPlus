@@ -49,6 +49,10 @@ jobs:
             echo "=== $f ==="
             dpkg-deb -I "$f"
             dpkg-deb -c "$f"
+            if dpkg-deb -c "$f" | grep -q "var/jb/var/jb"; then
+              echo "ERROR: duplicate var/jb prefix detected in $f"
+              exit 1
+            fi
           done
 
       - name: Upload deb artifacts
