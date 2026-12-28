@@ -3,6 +3,7 @@
 #import <NaturalLanguage/NaturalLanguage.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 #import <stdatomic.h>
 #import "HIPlusPrefs.h"
 #import "HIPlusOpenAIClient.h"
@@ -396,8 +397,9 @@ static void HIPlusRunAITranslate(HIPlusTranslateVC *vc) {
     objc_setAssociatedObject(self, kHIPlusLastOpTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     void (^work)(void) = ^{
-        if (self.hammerItButtonWindow) {
-            self.hammerItButtonWindow.hidden = YES;
+        HIPlusBallController *me = (HIPlusBallController *)self;
+        if ([me hammerItButtonWindow]) {
+            [me hammerItButtonWindow].hidden = YES;
         }
         %orig;
     };
@@ -419,8 +421,9 @@ static void HIPlusRunAITranslate(HIPlusTranslateVC *vc) {
     objc_setAssociatedObject(self, kHIPlusLastOpTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     void (^work)(void) = ^{
-        if (self.hammerItButtonWindow) {
-            self.hammerItButtonWindow.hidden = YES;
+        HIPlusBallController *me = (HIPlusBallController *)self;
+        if ([me hammerItButtonWindow]) {
+            [me hammerItButtonWindow].hidden = YES;
         }
         %orig;
     };
@@ -480,19 +483,20 @@ static NSTimeInterval gHIPlusLastPBTime = 0;
     HIPlusPrefs *prefs = [HIPlusPrefs shared];
     [prefs reload];
     %orig;
-    if (prefs.aiEnabled && (prefs.aiAsDefault || self.translateService == kHIPlusServiceAI)) {
-        self.translateService = kHIPlusServiceAI;
+    HIPlusTranslateVC *me = (HIPlusTranslateVC *)self;
+    if (prefs.aiEnabled && (prefs.aiAsDefault || [me translateService] == kHIPlusServiceAI)) {
+        [me setTranslateService:kHIPlusServiceAI];
         NSString *modelShort = prefs.aiModel.length > 0 ? prefs.aiModel : @"AI";
         if (modelShort.length > 14) {
             modelShort = [[modelShort substringToIndex:14] stringByAppendingString:@"..."];
         }
-        HIPlusUpdateServiceButtonTitle(self, [NSString stringWithFormat:@"AI · %@", modelShort]);
-        __weak HIPlusTranslateVC *weakSelf = self;
+        HIPlusUpdateServiceButtonTitle(me, [NSString stringWithFormat:@"AI · %@", modelShort]);
+        __weak HIPlusTranslateVC *weakSelf = me;
         dispatch_async(dispatch_get_main_queue(), ^{
             HIPlusTranslateVC *s = weakSelf;
             if (!s) return;
             NSTimeInterval lastRun = [objc_getAssociatedObject(s, kHIPlusLastAITimeKey) doubleValue];
-            if (CACurrentMediaTime() - lastRun > 0.6 && s.translateService == kHIPlusServiceAI) {
+            if (CACurrentMediaTime() - lastRun > 0.6 && [s translateService] == kHIPlusServiceAI) {
                 objc_setAssociatedObject(s, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 HIPlusRunAITranslate(s);
             }
@@ -511,20 +515,22 @@ static NSTimeInterval gHIPlusLastPBTime = 0;
 - (void)doTranslateServices:(id)sender {
     HIPlusPrefs *prefs = [HIPlusPrefs shared];
     [prefs reload];
+    HIPlusTranslateVC *me = (HIPlusTranslateVC *)self;
 
     // 当用户直接点击界面上的“切换/翻译服务按钮”时，弹出清晰的全引擎菜单（含 AI 中转站 + 原版 4 引擎）
-    if (prefs.aiEnabled && sender && [self respondsToSelector:@selector(btnTranslateServices)] && sender == self.btnTranslateServices) {
+    if (prefs.aiEnabled && sender && [me respondsToSelector:@selector(btnTranslateServices)] && sender == [me btnTranslateServices]) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"切换翻译服务"
                                                                        message:[NSString stringWithFormat:@"当前 AI 模型：%@", prefs.aiModel]
                                                                 preferredStyle:UIAlertControllerStyleActionSheet];
-        __weak HIPlusTranslateVC *weakSelf = self;
+        __weak HIPlusTranslateVC *weakSelf = me;
 
         [sheet addAction:[UIAlertAction actionWithTitle:@"AI 中转站 (OpenAI)"
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction * _Nonnull action) {
             HIPlusTranslateVC *s = weakSelf;
             if (!s) return;
-            s.translateService = kHIPlusServiceAI;
+            [s setTranslateService:kHIPlusServiceAI];
+            objc_setAssociatedObject(s, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             HIPlusRunAITranslate(s);
         }]];
 
@@ -544,7 +550,7 @@ static NSTimeInterval gHIPlusLastPBTime = 0;
                 if (!s) return;
                 HIPlusOpenAIClient *c = objc_getAssociatedObject(s, kHIPlusClientKey);
                 if (c) [c cancel];
-                s.translateService = svcId;
+                [s setTranslateService:svcId];
                 HIPlusUpdateServiceButtonTitle(s, label);
                 // 传 nil 走原版翻译执行分支（不再重复弹窗）
                 [s doTranslateServices:nil];
@@ -559,19 +565,19 @@ static NSTimeInterval gHIPlusLastPBTime = 0;
             sheet.popoverPresentationController.sourceView = v;
             sheet.popoverPresentationController.sourceRect = v.bounds;
         }
-        [self presentViewController:sheet animated:YES completion:nil];
+        [me presentViewController:sheet animated:YES completion:nil];
         return;
     }
 
     // 自动触发翻译或切换为 AI 中转站时，直接拦截走流式 OpenAI 客户端
-    if (prefs.aiEnabled && self.translateService == kHIPlusServiceAI) {
-        objc_setAssociatedObject(self, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        HIPlusRunAITranslate(self);
+    if (prefs.aiEnabled && [me translateService] == kHIPlusServiceAI) {
+        objc_setAssociatedObject(me, kHIPlusLastAITimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        HIPlusRunAITranslate(me);
         return;
     }
 
     // 走原版引擎前先取消可能尚未结束的 AI 流式任务
-    HIPlusOpenAIClient *c = objc_getAssociatedObject(self, kHIPlusClientKey);
+    HIPlusOpenAIClient *c = objc_getAssociatedObject(me, kHIPlusClientKey);
     if (c) [c cancel];
     %orig;
 }
@@ -706,7 +712,7 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 
 %new
 - (void)hiPlus_testConnection {
-    [self.view endEditing:YES];
+    [[(UIViewController *)self view] endEditing:YES];
     HIPlusOpenAIClient *client = [[HIPlusOpenAIClient alloc] init];
     objc_setAssociatedObject(self, kHIPlusTestClientKey, client, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIViewController *weakSelf = self;
