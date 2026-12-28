@@ -7,19 +7,23 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install roothide/theos on Linux
+      - name: Install roothide/theos & iOS Toolchain
         env:
           THEOS: /home/runner/theos
-          CI: "true"
         run: |
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
-          ls -la "$THEOS/sdks/"
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libxml2 libtinfo6 xz-utils
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -sSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJ -C "$THEOS/toolchain/"
+          "$THEOS/bin/install-sdk" latest
+          ls -la "$THEOS/toolchain/linux/iphone/bin/" "$THEOS/sdks/"
 
       - name: Build roothide deb (iphoneos-arm64e)
         run: |
@@ -34,7 +38,9 @@ jobs:
         run: |
           rm -rf .theos packages
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-          cp packages/*.deb dist/HammerItPlus_1.0.0_rootless.deb
+          for f in packages/*.deb; do
+            cp "$f" "dist/HammerItPlus_1.0.0_rootless.deb"
+          done
 
       - name: Verify built packages
         run: |
