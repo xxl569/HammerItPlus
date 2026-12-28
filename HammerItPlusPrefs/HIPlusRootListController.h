@@ -1,14 +1,5 @@
-#import <UIKit/UIKit.h>
-
-@interface PSSpecifier : NSObject
-- (id)propertyForKey:(NSString *)key;
-- (void)setProperty:(id)value forKey:(NSString *)key;
-@end
-
-@interface PSListController : UIViewController
-- (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
-- (void)reloadSpecifiers;
-@end
+#import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
 
 @interface HIPlusRootListController : PSListController
 @end

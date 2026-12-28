@@ -45,6 +45,23 @@
 - (void)updateFrame;
 - (void)_updateFrame;
 - (void)updateOrientation;
+- (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen;
+@end
+
+@interface HammerItCCInterface : NSObject
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen replace:(BOOL)replace rootViewController:(UIViewController *)rootVC;
++ (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate themeMode:(NSInteger)themeMode replace:(BOOL)replace rootViewController:(UIViewController *)rootVC;
++ (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen;
+@end
+
+@interface HammerItSnapperInterface : NSObject
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen;
++ (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate;
+@end
+
+@interface HIPlusToastProxy : NSObject
++ (instancetype)shareInstance;
+- (void)makeToast:(NSString *)msg duration:(NSTimeInterval)duration;
 @end
 
 // 原版 HammerIt 翻译面板控制器（混淆类名在运行时动态发现）
@@ -258,6 +275,8 @@ static void HIPlusRunAITranslate(HIPlusTranslateVC *vc) {
 
 #pragma mark - 1. iOS 16 悬浮球防卡死补丁
 
+static void HIPlusRunAIOCR(UIImage *image, void (^onText)(NSString *text));
+
 %group HIPlusBallGroup
 
 %hook HIPlusBallController
@@ -419,6 +438,102 @@ static void HIPlusRunAITranslate(HIPlusTranslateVC *vc) {
     } else {
         dispatch_async(dispatch_get_main_queue(), work);
     }
+}
+
+- (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+    if (!prefs.aiEnabled || !prefs.aiOCREnabled) {
+        %orig;
+        return;
+    }
+    HIPlusRunAIOCR(image, ^(NSString *text) {
+        Class ccCls = objc_lookUpClass("HammerItCCInterface");
+        if (ccCls && [ccCls respondsToSelector:@selector(hammerText:isTranslate:isFullscreen:)]) {
+            [ccCls hammerText:text isTranslate:isTranslate isFullscreen:isFullscreen];
+        }
+    });
+}
+
+%end
+
+%end
+
+#pragma mark - 1.5 图片 OCR 多模态视觉中转站（控制中心 + Snapper 入口）
+
+static HIPlusOpenAIClient *gHIPlusActiveOCRClient = nil;
+
+static void HIPlusShowToast(NSString *msg, NSTimeInterval duration) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class toastCls = objc_lookUpClass("Toast");
+        if (toastCls && [toastCls respondsToSelector:@selector(shareInstance)]) {
+            id inst = [toastCls performSelector:@selector(shareInstance)];
+            if (inst && [inst respondsToSelector:@selector(makeToast:duration:)]) {
+                [(HIPlusToastProxy *)inst makeToast:msg duration:duration];
+            }
+        }
+    });
+}
+
+static void HIPlusRunAIOCR(UIImage *image, void (^onText)(NSString *text)) {
+    if (!image) return;
+    HIPlusShowToast(@"AI 图片识别中...", 2.5);
+    if (gHIPlusActiveOCRClient) {
+        [gHIPlusActiveOCRClient cancel];
+    }
+    HIPlusOpenAIClient *client = [[HIPlusOpenAIClient alloc] init];
+    gHIPlusActiveOCRClient = client;
+    [client recognizeTextFromImage:image completion:^(NSString * _Nullable finalText, NSError * _Nullable error) {
+        if (gHIPlusActiveOCRClient == client) {
+            gHIPlusActiveOCRClient = nil;
+        }
+        if (error || finalText.length == 0) {
+            NSString *errText = error.localizedDescription ?: @"图片未识别出文字";
+            HIPlusShowToast([NSString stringWithFormat:@"AI OCR 失败：%@", errText], 3.5);
+            return;
+        }
+        if (onText) {
+            onText(finalText);
+        }
+    }];
+}
+
+%group HIPlusOCRGroup
+
+%hook HammerItCCInterface
+
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen replace:(BOOL)replace rootViewController:(UIViewController *)rootVC {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+    if (!prefs.aiEnabled || !prefs.aiOCREnabled) {
+        %orig;
+        return;
+    }
+    HIPlusRunAIOCR(image, ^(NSString *text) {
+        if (rootVC && [self respondsToSelector:@selector(hammerText:isTranslate:themeMode:replace:rootViewController:)]) {
+            [self hammerText:text isTranslate:isTranslate themeMode:0 replace:replace rootViewController:rootVC];
+        } else if ([self respondsToSelector:@selector(hammerText:isTranslate:isFullscreen:)]) {
+            [self hammerText:text isTranslate:isTranslate isFullscreen:isFullscreen];
+        }
+    });
+}
+
+%end
+
+%hook HammerItSnapperInterface
+
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+    if (!prefs.aiEnabled || !prefs.aiOCREnabled) {
+        %orig;
+        return;
+    }
+    HIPlusRunAIOCR(image, ^(NSString *text) {
+        if ([self respondsToSelector:@selector(hammerText:isTranslate:)]) {
+            [self hammerText:text isTranslate:isTranslate];
+        }
+    });
 }
 
 %end
@@ -655,50 +770,65 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 %hook HITranslateSettingListController
 
 - (id)specifiers {
-    NSMutableArray *specs = [%orig mutableCopy];
-    if (!specs) return specs;
+    id orig = %orig;
+    if (!orig) return orig;
+    NSMutableArray *specs = [orig isKindOfClass:[NSMutableArray class]] ? (NSMutableArray *)orig : [orig mutableCopy];
 
-    // 1. 往原版“默认翻译服务”列表中注入 AI 中转站（值 99）
+    // 1. 往原版“默认翻译服务”列表(4项)与“图片相关服务”列表(3项)注入 AI 中转站选项
     for (PSSpecifier *sp in specs) {
-        if ([sp respondsToSelector:@selector(values)] && sp.values.count == 4 && [sp.values containsObject:@0] && [sp.values containsObject:@3]) {
-            if (![sp.values containsObject:@(kHIPlusServiceAI)]) {
-                NSMutableArray *newVals = [sp.values mutableCopy];
-                [newVals addObject:@(kHIPlusServiceAI)];
-                NSMutableArray *newTitles = [NSMutableArray array];
-                NSDictionary *td = sp.titleDictionary;
-                for (id v in sp.values) {
-                    [newTitles addObject:(td[v] ?: [v description])];
-                }
-                [newTitles addObject:@"AI 中转站 (OpenAI)"];
-                [sp setValues:newVals titles:newTitles];
-            }
-            break;
+        if (![sp respondsToSelector:@selector(values)]) continue;
+        NSArray *vals = sp.values;
+        if (vals.count == 4 && [vals containsObject:@0] && [vals containsObject:@3] && ![vals containsObject:@(kHIPlusServiceAI)]) {
+            NSMutableArray *newVals = [vals mutableCopy];
+            [newVals addObject:@(kHIPlusServiceAI)];
+            NSMutableArray *newTitles = [NSMutableArray array];
+            NSDictionary *td = sp.titleDictionary;
+            for (id v in vals) [newTitles addObject:(td[v] ?: [v description])];
+            [newTitles addObject:@"AI 中转站 (OpenAI)"];
+            [sp setValues:newVals titles:newTitles];
+        } else if (vals.count == 3 && [vals containsObject:@0] && [vals containsObject:@2] && ![vals containsObject:@(kHIPlusServiceAI)]) {
+            NSMutableArray *newVals = [vals mutableCopy];
+            [newVals addObject:@(kHIPlusServiceAI)];
+            NSMutableArray *newTitles = [NSMutableArray array];
+            NSDictionary *td = sp.titleDictionary;
+            for (id v in vals) [newTitles addObject:(td[v] ?: [v description])];
+            [newTitles addObject:@"AI 中转站 (Vision OCR)"];
+            [sp setValues:newVals titles:newTitles];
         }
     }
 
     // 2. 防止重复追加
+    BOOL alreadyInjected = NO;
     for (PSSpecifier *sp in specs) {
         if ([[sp propertyForKey:@"hiPlusInjected"] boolValue]) {
-            return specs;
+            alreadyInjected = YES;
+            break;
         }
     }
+    if (!alreadyInjected) {
+        PSSpecifier *grp = HIPlusMakeGroup(@"AI 中转站翻译与 OCR 设置（HammerItPlus）",
+            @"支持 OpenAI 兼容协议中转站（文本流式翻译 + 多模态视觉图片 OCR）。视觉 OCR 模型留空则默认复用文本翻译模型。");
+        [grp setProperty:@YES forKey:@"hiPlusInjected"];
 
-    PSSpecifier *grp = HIPlusMakeGroup(@"AI 中转站设置（HammerItPlus）",
-        @"支持所有 OpenAI 兼容协议中转站（OneAPI / NewAPI 等）。Base URL 可填域名或带 /v1，自动拼接 /v1/chat/completions；提示词支持 {target_lang} 自动替换为目标语言。");
-    [grp setProperty:@YES forKey:@"hiPlusInjected"];
+        [specs addObject:grp];
+        [specs addObject:HIPlusMakeSwitch(self, @"启用 AI 中转站服务", @"aiEnabled", YES)];
+        [specs addObject:HIPlusMakeSwitch(self, @"默认使用 AI 中转站翻译", @"aiAsDefault", YES)];
+        [specs addObject:HIPlusMakeTextField(self, @"中转站地址", @"aiBaseURL", @"https://api.openai.com/v1", NO)];
+        [specs addObject:HIPlusMakeTextField(self, @"API Key", @"aiApiKey", @"sk-...", YES)];
+        [specs addObject:HIPlusMakeTextField(self, @"文本翻译模型", @"aiModel", @"gpt-4o-mini", NO)];
+        [specs addObject:HIPlusMakeTextField(self, @"翻译提示词", @"aiPrompt", @"留空使用默认提示词（支持 {target_lang}）", NO)];
+        [specs addObject:HIPlusMakeSwitch(self, @"流式逐字输出 (SSE)", @"aiStream", YES)];
+        [specs addObject:HIPlusMakeSwitch(self, @"自动过滤思考过程 (<think>)", @"aiFilterThink", YES)];
+        [specs addObject:HIPlusMakeSwitch(self, @"启用 AI 中转站图片 OCR", @"aiOCREnabled", YES)];
+        [specs addObject:HIPlusMakeTextField(self, @"视觉 OCR 模型", @"aiOCRModel", @"留空复用翻译模型（需支持图片）", NO)];
+        [specs addObject:HIPlusMakeTextField(self, @"OCR 提示词", @"aiOCRPrompt", @"留空使用默认提取提示词", NO)];
+        [specs addObject:HIPlusMakeButton(self, @"测试中转站连接", @selector(hiPlus_testConnection))];
+        [specs addObject:HIPlusMakeButton(self, @"恢复默认提示词", @selector(hiPlus_resetPrompt))];
+    }
 
-    [specs addObject:grp];
-    [specs addObject:HIPlusMakeSwitch(self, @"启用 AI 中转站服务", @"aiEnabled", YES)];
-    [specs addObject:HIPlusMakeSwitch(self, @"默认使用 AI 中转站翻译", @"aiAsDefault", YES)];
-    [specs addObject:HIPlusMakeTextField(self, @"中转站地址", @"aiBaseURL", @"https://api.openai.com/v1", NO)];
-    [specs addObject:HIPlusMakeTextField(self, @"API Key", @"aiApiKey", @"sk-...", YES)];
-    [specs addObject:HIPlusMakeTextField(self, @"模型名称", @"aiModel", @"gpt-4o-mini", NO)];
-    [specs addObject:HIPlusMakeTextField(self, @"翻译提示词", @"aiPrompt", @"留空使用内置专业提示词（支持 {target_lang}）", NO)];
-    [specs addObject:HIPlusMakeSwitch(self, @"流式逐字输出 (SSE)", @"aiStream", YES)];
-    [specs addObject:HIPlusMakeSwitch(self, @"自动过滤思考过程 (<think>)", @"aiFilterThink", YES)];
-    [specs addObject:HIPlusMakeButton(self, @"测试中转站连接", @selector(hiPlus_testConnection))];
-    [specs addObject:HIPlusMakeButton(self, @"恢复默认提示词", @selector(hiPlus_resetPrompt))];
-
+    if (specs != orig) {
+        @try { [self setValue:specs forKey:@"_specifiers"]; } @catch (NSException *e) {}
+    }
     return specs;
 }
 
@@ -731,8 +861,9 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 %new
 - (void)hiPlus_resetPrompt {
     [HIPlusPrefs setValue:[HIPlusPrefs defaultSystemPrompt] forKey:@"aiPrompt"];
+    [HIPlusPrefs setValue:[HIPlusPrefs defaultOCRPrompt] forKey:@"aiOCRPrompt"];
     [self reloadSpecifiers];
-    HIPlusShowAlert(self, @"已重置", @"已恢复默认翻译提示词。");
+    HIPlusShowAlert(self, @"已重置", @"已恢复默认翻译与 OCR 提示词。");
 }
 
 %end
@@ -740,25 +871,32 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 %hook HIBallSettingListController
 
 - (id)specifiers {
-    NSMutableArray *specs = [%orig mutableCopy];
-    if (!specs) return specs;
+    id orig = %orig;
+    if (!orig) return orig;
+    NSMutableArray *specs = [orig isKindOfClass:[NSMutableArray class]] ? (NSMutableArray *)orig : [orig mutableCopy];
 
+    BOOL alreadyInjected = NO;
     for (PSSpecifier *sp in specs) {
         if ([[sp propertyForKey:@"hiPlusInjected"] boolValue]) {
-            return specs;
+            alreadyInjected = YES;
+            break;
         }
     }
+    if (!alreadyInjected) {
+        PSSpecifier *grp = HIPlusMakeGroup(@"iOS 16 悬浮球防卡死补丁（HammerItPlus）",
+            @"强制主线程窗口调度、实时重绑定活跃 WindowScene、防连点重入死锁、剪贴板读取节流，以及超期自动隐藏保底。");
+        [grp setProperty:@YES forKey:@"hiPlusInjected"];
 
-    PSSpecifier *grp = HIPlusMakeGroup(@"iOS 16 悬浮球防卡死补丁（HammerItPlus）",
-        @"强制主线程窗口调度、实时重绑定活跃 WindowScene、防连点重入死锁、剪贴板读取节流，以及超期自动隐藏保底。");
-    [grp setProperty:@YES forKey:@"hiPlusInjected"];
+        [specs addObject:grp];
+        [specs addObject:HIPlusMakeSwitch(self, @"启用 iOS 16 防卡死修复", @"ballFixEnabled", YES)];
+        [specs addObject:HIPlusMakeSwitch(self, @"剪贴板读取防重入节流", @"ballPasteThrottle", YES)];
+        [specs addObject:HIPlusMakeSwitch(self, @"在桌面 (SpringBoard) 禁用悬浮球", @"ballDisableInSpringBoard", NO)];
+        [specs addObject:HIPlusMakeTextField(self, @"防僵死自动隐藏(秒)", @"ballAutoHideSeconds", @"默认 12（填 0 关闭）", NO)];
+    }
 
-    [specs addObject:grp];
-    [specs addObject:HIPlusMakeSwitch(self, @"启用 iOS 16 防卡死修复", @"ballFixEnabled", YES)];
-    [specs addObject:HIPlusMakeSwitch(self, @"剪贴板读取防重入节流", @"ballPasteThrottle", YES)];
-    [specs addObject:HIPlusMakeSwitch(self, @"在桌面 (SpringBoard) 禁用悬浮球", @"ballDisableInSpringBoard", NO)];
-    [specs addObject:HIPlusMakeTextField(self, @"防僵死自动隐藏(秒)", @"ballAutoHideSeconds", @"默认 12（填 0 关闭）", NO)];
-
+    if (specs != orig) {
+        @try { [self setValue:specs forKey:@"_specifiers"]; } @catch (NSException *e) {}
+    }
     return specs;
 }
 
@@ -784,6 +922,7 @@ static void HIPlusShowAlert(UIViewController *vc, NSString *title, NSString *msg
 static BOOL gBallHooked = NO;
 static BOOL gPasteHooked = NO;
 static BOOL gTranslateHooked = NO;
+static BOOL gOCRHooked = NO;
 static BOOL gPrefsHooked = NO;
 
 /// 使用 class_copyMethodList 纯元检查方法名，绝对不触发目标类的 +initialize
@@ -804,7 +943,7 @@ static BOOL HIPlusClassDefinesMethod(Class cls, SEL targetSel) {
 }
 
 static void HIPlusScanHammerItImage(const char *imagePath) {
-    if (!imagePath || (gBallHooked && gTranslateHooked && gPasteHooked)) return;
+    if (!imagePath || (gBallHooked && gTranslateHooked && gPasteHooked && gOCRHooked)) return;
     unsigned int count = 0;
     const char **classNames = objc_copyClassNamesForImage(imagePath, &count);
     if (!classNames) return;
@@ -833,6 +972,10 @@ static void HIPlusScanHammerItImage(const char *imagePath) {
             gPasteHooked = YES;
             %init(HIPlusPasteGroup);
         }
+    }
+    if (!gOCRHooked && (objc_lookUpClass("HammerItCCInterface") || objc_lookUpClass("HammerItSnapperInterface"))) {
+        gOCRHooked = YES;
+        %init(HIPlusOCRGroup);
     }
     free(classNames);
 }

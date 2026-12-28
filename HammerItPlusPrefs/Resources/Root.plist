@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>AI 中转站翻译服务 (OpenAI 兼容)</string>
 			<key>footerText</key>
-			<string>支持 OneAPI / NewAPI 等所有 OpenAI 兼容协议中转站。地址填域名或 /v1 即可，程序会自动拼接 /v1/chat/completions；提示词支持 {target_lang} 占位符。配置与 Hammer It 原版设置页实时同步。</string>
+			<string>支持 OneAPI / NewAPI 等所有 OpenAI 兼容协议中转站。地址填域名或 /v1 即可，自动拼接 /v1/chat/completions；提示词支持 {target_lang} 占位符。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -68,7 +68,7 @@
 			<key>key</key>
 			<string>aiModel</string>
 			<key>label</key>
-			<string>模型名称</string>
+			<string>文本翻译模型</string>
 			<key>noAutoCorrect</key>
 			<true/>
 			<key>placeholder</key>
@@ -107,6 +107,52 @@
 			<string>aiFilterThink</string>
 			<key>label</key>
 			<string>自动过滤思考过程 (&lt;think&gt;)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>AI 中转站图片 OCR 服务 (多模态视觉)</string>
+			<key>footerText</key>
+			<string>开启后，全屏截屏识别/翻译、控制中心 OCR、Snapper 及悬浮球图片识别将调用中转站视觉模型提取文字。视觉模型留空则默认复用上方文本翻译模型（请确保所选模型支持图片输入，如 gpt-4o-mini / gemini-2.5-flash）。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>aiOCREnabled</string>
+			<key>label</key>
+			<string>启用 AI 中转站图片 OCR</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>key</key>
+			<string>aiOCRModel</string>
+			<key>label</key>
+			<string>视觉 OCR 模型</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>留空复用翻译模型（需支持视觉）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>key</key>
+			<string>aiOCRPrompt</string>
+			<key>label</key>
+			<string>OCR 提示词</string>
+			<key>noAutoCorrect</key>
+			<true/>
+			<key>placeholder</key>
+			<string>留空使用默认高精度提取提示词</string>
 		</dict>
 		<dict>
 			<key>action</key>

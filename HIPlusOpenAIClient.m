@@ -210,6 +210,132 @@
     [self.task resume];
 }
 
+- (void)recognizeTextFromImage:(UIImage *)image
+                    completion:(HIPlusCompletionBlock)completionBlock {
+    [self cancel];
+
+    if (!image) {
+        NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:400 userInfo:@{
+            NSLocalizedDescriptionKey: @"待识别图片为空。"
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completionBlock) completionBlock(nil, err);
+        });
+        return;
+    }
+
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+
+    NSString *apiKey = [prefs.aiApiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (apiKey.length == 0) {
+        NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:401 userInfo:@{
+            NSLocalizedDescriptionKey: @"尚未配置中转站 API Key，请前往「设置 -> HammerItPlus」填写。"
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completionBlock) completionBlock(nil, err);
+        });
+        return;
+    }
+
+    NSString *endpoint = [HIPlusPrefs normalizedEndpointFromBaseURL:prefs.aiBaseURL];
+    NSURL *url = [NSURL URLWithString:endpoint];
+    if (!url) {
+        NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:400 userInfo:@{
+            NSLocalizedDescriptionKey: [NSString stringWithFormat:@"中转站地址格式无效：%@", endpoint]
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completionBlock) completionBlock(nil, err);
+        });
+        return;
+    }
+
+    // 后台线程完成图片缩放与 Base64 编码，绝不阻塞主线程 UI
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGFloat maxEdge = 1600.0;
+        UIImage *scaled = image;
+        CGFloat w = image.size.width * image.scale;
+        CGFloat h = image.size.height * image.scale;
+        if (w > maxEdge || h > maxEdge) {
+            CGFloat ratio = maxEdge / MAX(w, h);
+            CGSize newSize = CGSizeMake(floor(w * ratio), floor(h * ratio));
+            UIGraphicsBeginImageContextWithOptions(newSize, NO, 1.0);
+            [image drawInRect:CGRectMake(0, 0, newSize.width, newSize.height)];
+            UIImage *resized = UIGraphicsGetImageFromCurrentImageContext();
+            UIGraphicsEndImageContext();
+            if (resized) scaled = resized;
+        }
+
+        NSData *jpegData = UIImageJPEGRepresentation(scaled, 0.82);
+        if (!jpegData) {
+            NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:422 userInfo:@{
+                NSLocalizedDescriptionKey: @"图片 JPEG 编码失败。"
+            }];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completionBlock) completionBlock(nil, err);
+            });
+            return;
+        }
+
+        NSString *b64 = [jpegData base64EncodedStringWithOptions:0];
+        NSString *dataURL = [@"data:image/jpeg;base64," stringByAppendingString:b64];
+        NSString *ocrModel = prefs.aiOCRModel.length > 0 ? prefs.aiOCRModel : @"gpt-4o-mini";
+        NSString *ocrPrompt = prefs.aiOCRPrompt.length > 0 ? prefs.aiOCRPrompt : [HIPlusPrefs defaultOCRPrompt];
+
+        NSDictionary *payload = @{
+            @"model": ocrModel,
+            @"stream": @NO,
+            @"temperature": @(0.1),
+            @"messages": @[
+                @{@"role": @"system", @"content": ocrPrompt},
+                @{
+                    @"role": @"user",
+                    @"content": @[
+                        @{@"type": @"text", @"text": @"请识别并提取这张图片中的全部文字。"},
+                        @{@"type": @"image_url", @"image_url": @{@"url": dataURL}}
+                    ]
+                }
+            ]
+        };
+
+        NSError *jsonErr = nil;
+        NSData *bodyData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonErr];
+        if (!bodyData) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completionBlock) completionBlock(nil, jsonErr);
+            });
+            return;
+        }
+
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = MAX(prefs.aiTimeout, 60.0);
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
+        req.HTTPBody = bodyData;
+
+        self.finished = NO;
+        self.receivedSSEEvent = NO;
+        self.sawReasoningField = NO;
+        self.httpStatusCode = 0;
+        self.filterThink = prefs.aiFilterThink;
+        self.lineBuffer = [NSMutableData data];
+        self.rawResponseData = [NSMutableData data];
+        self.rawContentAccum = [NSMutableString string];
+        self.updateBlock = nil;
+        self.completionBlock = completionBlock;
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = MAX(prefs.aiTimeout, 60.0);
+        cfg.timeoutIntervalForResource = MAX(prefs.aiTimeout * 2.0, 120.0);
+
+        self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+        self.task = [self.session dataTaskWithRequest:req];
+        [self.task resume];
+    });
+}
+
 - (void)testConnectionWithCompletion:(void (^)(BOOL ok, NSString *message))completion {
     NSDate *start = [NSDate date];
     [self translateText:@"Hello, world!"

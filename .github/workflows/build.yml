@@ -31,7 +31,7 @@ jobs:
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
           mkdir -p dist
           for f in packages/*.deb; do
-            cp "$f" "dist/HammerItPlus_1.0.1_roothide.deb"
+            cp "$f" "dist/HammerItPlus_1.0.2_roothide.deb"
           done
 
       - name: Build rootless deb (iphoneos-arm64)
@@ -39,7 +39,7 @@ jobs:
           rm -rf .theos packages
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           for f in packages/*.deb; do
-            cp "$f" "dist/HammerItPlus_1.0.1_rootless.deb"
+            cp "$f" "dist/HammerItPlus_1.0.2_rootless.deb"
           done
 
       - name: Verify built packages

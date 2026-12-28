@@ -82,6 +82,10 @@ static void HIPlusDarwinCallback(CFNotificationCenterRef center, void *observer,
     return @"你是一个专业、精准的翻译助手。请将用户提供的文本准确翻译为{target_lang}，保持原文语气、格式与换行，仅输出最终译文，不要添加任何解释、前缀或额外说明。";
 }
 
++ (NSString *)defaultOCRPrompt {
+    return @"你是一个高精度的 OCR 文字识别引擎。请准确提取图片中的全部可见文字，保持原有的段落与换行顺序，仅输出识别出的纯文本，不要添加任何说明、序号或 Markdown 代码块包裹。";
+}
+
 + (NSString *)normalizedEndpointFromBaseURL:(NSString *)baseURL {
     NSString *trimmed = [baseURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) {
@@ -205,6 +209,13 @@ static void HIPlusDarwinCallback(CFNotificationCenterRef center, void *observer,
 - (BOOL)aiStream { return [self boolForKey:@"aiStream" defaultVal:YES]; }
 - (BOOL)aiFilterThink { return [self boolForKey:@"aiFilterThink" defaultVal:YES]; }
 - (NSTimeInterval)aiTimeout { return [self doubleForKey:@"aiTimeout" defaultVal:45.0 minVal:5.0 maxVal:180.0]; }
+
+- (BOOL)aiOCREnabled { return [self boolForKey:@"aiOCREnabled" defaultVal:YES]; }
+- (NSString *)aiOCRModel {
+    NSString *m = [self stringForKey:@"aiOCRModel" defaultVal:@""];
+    return m.length > 0 ? m : self.aiModel;
+}
+- (NSString *)aiOCRPrompt { return [self stringForKey:@"aiOCRPrompt" defaultVal:[HIPlusPrefs defaultOCRPrompt]]; }
 
 - (BOOL)ballFixEnabled { return [self boolForKey:@"ballFixEnabled" defaultVal:YES]; }
 - (NSTimeInterval)ballAutoHideSeconds { return [self doubleForKey:@"ballAutoHideSeconds" defaultVal:12.0 minVal:0.0 maxVal:120.0]; }

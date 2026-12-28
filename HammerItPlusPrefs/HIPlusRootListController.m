@@ -3,22 +3,16 @@
 #import "HIPlusOpenAIClient.h"
 
 @interface HIPlusRootListController ()
-@property (nonatomic, strong, nullable) NSMutableArray *hiPlusSpecs;
 @property (nonatomic, strong, nullable) HIPlusOpenAIClient *testClient;
 @end
 
 @implementation HIPlusRootListController
 
 - (NSArray *)specifiers {
-    if (!self.hiPlusSpecs) {
-        self.hiPlusSpecs = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!_specifiers) {
+        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
-    return self.hiPlusSpecs;
-}
-
-- (void)reloadSpecifiers {
-    self.hiPlusSpecs = nil;
-    [super reloadSpecifiers];
+    return _specifiers;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -49,9 +43,10 @@
 
 - (void)resetPrompt {
     [HIPlusPrefs setValue:[HIPlusPrefs defaultSystemPrompt] forKey:@"aiPrompt"];
+    [HIPlusPrefs setValue:[HIPlusPrefs defaultOCRPrompt] forKey:@"aiOCRPrompt"];
     [self reloadSpecifiers];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已重置"
-                                                                   message:@"已恢复内置默认翻译提示词。"
+                                                                   message:@"已恢复内置默认翻译与 OCR 提示词。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

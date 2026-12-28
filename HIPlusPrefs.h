@@ -11,7 +11,7 @@ static const NSInteger kHIPlusServiceAI = 99;
 + (instancetype)shared;
 - (void)reload;
 
-// AI 中转站翻译配置
+// AI 中转站文本翻译配置
 @property (nonatomic, assign, readonly) BOOL aiEnabled;
 @property (nonatomic, assign, readonly) BOOL aiAsDefault;
 @property (nonatomic, copy, readonly) NSString *aiBaseURL;
@@ -21,6 +21,11 @@ static const NSInteger kHIPlusServiceAI = 99;
 @property (nonatomic, assign, readonly) BOOL aiStream;
 @property (nonatomic, assign, readonly) BOOL aiFilterThink;
 @property (nonatomic, assign, readonly) NSTimeInterval aiTimeout;
+
+// AI 中转站图片 OCR 视觉配置
+@property (nonatomic, assign, readonly) BOOL aiOCREnabled;
+@property (nonatomic, copy, readonly) NSString *aiOCRModel;
+@property (nonatomic, copy, readonly) NSString *aiOCRPrompt;
 
 // iOS 16 悬浮球防卡死配置
 @property (nonatomic, assign, readonly) BOOL ballFixEnabled;
@@ -32,6 +37,7 @@ static const NSInteger kHIPlusServiceAI = 99;
 + (void)setValue:(nullable id)value forKey:(NSString *)key;
 + (nullable id)rawValueForKey:(NSString *)key;
 + (NSString *)defaultSystemPrompt;
++ (NSString *)defaultOCRPrompt;
 + (NSString *)normalizedEndpointFromBaseURL:(NSString *)baseURL;
 
 @end
