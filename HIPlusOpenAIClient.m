@@ -139,7 +139,7 @@
     NSString *apiKey = [prefs.aiApiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (apiKey.length == 0) {
         NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:401 userInfo:@{
-            NSLocalizedDescriptionKey: @"尚未配置中转站 API Key，请前往「设置 -> Hammer It -> 翻译服务设置」或「HammerItPlus」填写。"
+            NSLocalizedDescriptionKey: @"尚未配置中转站 API Key，请前往「设置 -> Hammer It -> 翻译服务设置」填写。"
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completionBlock) completionBlock(nil, err);
@@ -230,7 +230,7 @@
     NSString *apiKey = [prefs.aiApiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (apiKey.length == 0) {
         NSError *err = [NSError errorWithDomain:@"HIPlusOpenAI" code:401 userInfo:@{
-            NSLocalizedDescriptionKey: @"尚未配置中转站 API Key，请前往「设置 -> HammerItPlus」填写。"
+            NSLocalizedDescriptionKey: @"尚未配置中转站 API Key，请前往「设置 -> Hammer It -> 翻译服务设置」填写。"
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completionBlock) completionBlock(nil, err);
