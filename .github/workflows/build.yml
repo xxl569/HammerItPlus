@@ -27,19 +27,21 @@ jobs:
 
       - name: Build roothide deb (iphoneos-arm64e)
         run: |
+          VER=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           rm -rf .theos packages
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
           mkdir -p dist
           for f in packages/*.deb; do
-            cp "$f" "dist/HammerItPlus_1.0.2_roothide.deb"
+            cp "$f" "dist/HammerItPlus_${VER}_roothide.deb"
           done
 
       - name: Build rootless deb (iphoneos-arm64)
         run: |
+          VER=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           rm -rf .theos packages
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           for f in packages/*.deb; do
-            cp "$f" "dist/HammerItPlus_1.0.2_rootless.deb"
+            cp "$f" "dist/HammerItPlus_${VER}_rootless.deb"
           done
 
       - name: Verify built packages

@@ -50,8 +50,10 @@
 
 @interface HammerItCCInterface : NSObject
 + (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen replace:(BOOL)replace rootViewController:(UIViewController *)rootVC;
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen replace:(BOOL)replace;
 + (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate themeMode:(NSInteger)themeMode replace:(BOOL)replace rootViewController:(UIViewController *)rootVC;
 + (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen;
++ (void)hammerText:(NSString *)text isTranslate:(BOOL)isTranslate;
 @end
 
 @interface HammerItSnapperInterface : NSObject
@@ -498,7 +500,7 @@ static void HIPlusRunAIOCR(UIImage *image, void (^onText)(NSString *text)) {
     }];
 }
 
-%group HIPlusOCRGroup
+%group HIPlusCCOCR5Group
 
 %hook HammerItCCInterface
 
@@ -514,11 +516,41 @@ static void HIPlusRunAIOCR(UIImage *image, void (^onText)(NSString *text)) {
             [self hammerText:text isTranslate:isTranslate themeMode:0 replace:replace rootViewController:rootVC];
         } else if ([self respondsToSelector:@selector(hammerText:isTranslate:isFullscreen:)]) {
             [self hammerText:text isTranslate:isTranslate isFullscreen:isFullscreen];
+        } else if ([self respondsToSelector:@selector(hammerText:isTranslate:)]) {
+            [self hammerText:text isTranslate:isTranslate];
         }
     });
 }
 
 %end
+
+%end
+
+%group HIPlusCCOCR4Group
+
+%hook HammerItCCInterface
+
++ (void)OCRImage:(UIImage *)image isTranslate:(BOOL)isTranslate isFullscreen:(BOOL)isFullscreen replace:(BOOL)replace {
+    HIPlusPrefs *prefs = [HIPlusPrefs shared];
+    [prefs reload];
+    if (!prefs.aiEnabled || !prefs.aiOCREnabled) {
+        %orig;
+        return;
+    }
+    HIPlusRunAIOCR(image, ^(NSString *text) {
+        if ([self respondsToSelector:@selector(hammerText:isTranslate:isFullscreen:)]) {
+            [self hammerText:text isTranslate:isTranslate isFullscreen:isFullscreen];
+        } else if ([self respondsToSelector:@selector(hammerText:isTranslate:)]) {
+            [self hammerText:text isTranslate:isTranslate];
+        }
+    });
+}
+
+%end
+
+%end
+
+%group HIPlusSnapperOCRGroup
 
 %hook HammerItSnapperInterface
 
@@ -973,9 +1005,25 @@ static void HIPlusScanHammerItImage(const char *imagePath) {
             %init(HIPlusPasteGroup);
         }
     }
-    if (!gOCRHooked && (objc_lookUpClass("HammerItCCInterface") || objc_lookUpClass("HammerItSnapperInterface"))) {
-        gOCRHooked = YES;
-        %init(HIPlusOCRGroup);
+    if (!gOCRHooked) {
+        Class ccCls = objc_lookUpClass("HammerItCCInterface");
+        Class snapCls = objc_lookUpClass("HammerItSnapperInterface");
+        if (ccCls || snapCls) {
+            gOCRHooked = YES;
+            if (ccCls) {
+                Class ccMeta = object_getClass(ccCls);
+                if (HIPlusClassDefinesMethod(ccMeta, @selector(OCRImage:isTranslate:isFullscreen:replace:rootViewController:))) {
+                    // Hammer It 1.7.0+：只 hook 5 参主入口，4 参薄壳自动转发至此，零重复调用
+                    %init(HIPlusCCOCR5Group);
+                } else if (HIPlusClassDefinesMethod(ccMeta, @selector(OCRImage:isTranslate:isFullscreen:replace:))) {
+                    // Hammer It 1.5.0（RootHide）：精确 hook 4 参入口，不向元类注入多余方法
+                    %init(HIPlusCCOCR4Group);
+                }
+            }
+            if (snapCls) {
+                %init(HIPlusSnapperOCRGroup);
+            }
+        }
     }
     free(classNames);
 }

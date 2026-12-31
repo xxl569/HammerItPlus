@@ -8,13 +8,8 @@ typedef const char *(*jbroot_fn)(const char *path);
 static void HIPlusApplyLibSandyOnce(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        const char *candidates[] = {
-            "/usr/lib/libsandy.dylib",
-            "/var/jb/usr/lib/libsandy.dylib",
-            NULL
-        };
         void *handle = NULL;
-        // 优先尝试 roothide jbroot 路径
+        // 1. 优先尝试已加载的 roothide jbroot 符号
         jbroot_fn jbrootFunc = (jbroot_fn)dlsym(RTLD_DEFAULT, "jbroot");
         if (jbrootFunc) {
             const char *rhPath = jbrootFunc("/usr/lib/libsandy.dylib");
@@ -22,7 +17,27 @@ static void HIPlusApplyLibSandyOnce(void) {
                 handle = dlopen(rhPath, RTLD_LAZY);
             }
         }
+        // 2. 零依赖反推自身镜像所在的 jbroot 前缀（适配未链接 libroothide.dylib 的 RootHide 进程）
         if (!handle) {
+            Dl_info info;
+            if (dladdr((const void *)&HIPlusApplyLibSandyOnce, &info) && info.dli_fname) {
+                NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
+                NSRange libRange = [selfPath rangeOfString:@"/Library/"];
+                if (libRange.location != NSNotFound && libRange.location > 0) {
+                    NSString *rootPrefix = [selfPath substringToIndex:libRange.location];
+                    NSString *sandyPath = [rootPrefix stringByAppendingString:@"/usr/lib/libsandy.dylib"];
+                    handle = dlopen(sandyPath.fileSystemRepresentation, RTLD_LAZY);
+                }
+            }
+        }
+        // 3. 回退尝试 @loader_path/.jbroot 与常见 rootless / rootful 路径
+        if (!handle) {
+            const char *candidates[] = {
+                "@loader_path/.jbroot/usr/lib/libsandy.dylib",
+                "/var/jb/usr/lib/libsandy.dylib",
+                "/usr/lib/libsandy.dylib",
+                NULL
+            };
             for (int i = 0; candidates[i] != NULL; i++) {
                 handle = dlopen(candidates[i], RTLD_LAZY);
                 if (handle) break;
