@@ -5,6 +5,8 @@
 typedef int (*libSandy_applyProfile_fn)(const char *profileName);
 typedef const char *(*jbroot_fn)(const char *path);
 
+static const int kHIPlusImageAnchor = 0;
+
 static void HIPlusApplyLibSandyOnce(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -17,10 +19,10 @@ static void HIPlusApplyLibSandyOnce(void) {
                 handle = dlopen(rhPath, RTLD_LAZY);
             }
         }
-        // 2. 零依赖反推自身镜像所在的 jbroot 前缀（适配未链接 libroothide.dylib 的 RootHide 进程）
+        // 2. 零依赖反推自身镜像所在的 jbroot 前缀（用数据锚点地址避开 arm64e PAC 指针问题）
         if (!handle) {
             Dl_info info;
-            if (dladdr((const void *)&HIPlusApplyLibSandyOnce, &info) && info.dli_fname) {
+            if (dladdr((const void *)&kHIPlusImageAnchor, &info) && info.dli_fname) {
                 NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
                 NSRange libRange = [selfPath rangeOfString:@"/Library/"];
                 if (libRange.location != NSNotFound && libRange.location > 0) {

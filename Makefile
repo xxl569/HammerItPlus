@@ -1,4 +1,5 @@
-TARGET := iphone:clang:latest:14.0
+ARCHS = arm64 arm64e
+TARGET := iphone:clang:16.5:15.0
 INSTALL_TARGET_PROCESSES = SpringBoard Preferences
 
 include $(THEOS)/makefiles/common.mk
